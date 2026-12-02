@@ -7,19 +7,24 @@ This directory contains the configuration and tooling for building `.deb` (Debia
 - `debian/` — Debian/Ubuntu package configuration
 - `rpm/` — Fedora/RHEL package configuration
 - `structkit-shim.sh` — Wrapper script installed at `/usr/bin/structkit`
+- `build_vendored_env.sh` — Downloads a relocatable CPython and installs structkit into it
+- `validate_vendored_env.py` — Rejects CI-tied virtualenvs (dangling `bin/python`, missing stdlib)
 
 ## Architecture
 
-The packages install structkit in a vendored Python virtual environment to handle dependencies that may not be available in distribution repositories:
+The packages install structkit in a **relocatable standalone CPython prefix** (from [python-build-standalone](https://github.com/astral-sh/python-build-standalone)), not a host virtualenv. A `virtualenv` created on GitHub Actions leaves `bin/python` as an absolute symlink into `/opt/hostedtoolcache/...` and does not copy the standard library, so the installed CLI fails on machines such as Debian 13.
 
-- **Vendored environment**: `/usr/lib/structkit/venv/` — Complete Python environment with all dependencies
-- **CLI wrapper**: `/usr/bin/structkit` — Shim script that invokes the vendored structkit
+- **Vendored environment**: `/usr/lib/structkit/venv/` — Relocatable CPython plus structkit and its dependencies
+- **CLI wrapper**: `/usr/bin/structkit` — Shim that runs the vendored interpreter
 - **Documentation**: `/usr/share/doc/structkit/` — README and LICENSE files
 
 This approach ensures:
+- No dependency on the target host's Python version
 - No conflicts with system Python packages
 - Consistent dependency versions across distributions
 - Simple installation without requiring pip or virtual environment management
+
+Packages are larger than a host virtualenv (~65 MB `.deb`) because they include a full CPython interpreter and standard library.
 
 ## Building Packages Locally
 
@@ -30,12 +35,12 @@ Install required tools:
 **Debian/Ubuntu:**
 ```bash
 sudo apt-get update
-sudo apt-get install -y python3 python3-pip python3-virtualenv
+sudo apt-get install -y python3 python3-pip python3-venv curl
 ```
 
 **Fedora/RHEL:**
 ```bash
-sudo dnf install -y python3 python3-pip python3-virtualenv
+sudo dnf install -y python3 python3-pip curl
 ```
 
 **Install nfpm** (cross-platform package builder):
@@ -61,7 +66,7 @@ sudo dnf install -y nfpm
 
 1. **Install Python build dependencies:**
    ```bash
-   python3 -m pip install --upgrade pip build virtualenv
+   python3 -m pip install --upgrade pip build
    ```
 
 2. **Build the Python wheel:**
@@ -69,13 +74,13 @@ sudo dnf install -y nfpm
    python3 -m build --wheel
    ```
 
-3. **Create vendored virtual environment:**
+3. **Create the vendored standalone Python environment:**
    ```bash
-   mkdir -p dist
-   python3 -m virtualenv dist/venv
-   dist/venv/bin/pip install --upgrade pip
-   dist/venv/bin/pip install dist/*.whl
+   ./packaging/build_vendored_env.sh amd64
+   python3 packaging/validate_vendored_env.py dist/venv
    ```
+
+   This downloads a pinned python-build-standalone CPython, verifies its SHA-256, installs the wheel into that prefix, and rewrites console-script shebangs to `/usr/lib/structkit/venv/bin/python`.
 
 4. **Build Debian package (amd64):**
    ```bash
@@ -132,13 +137,16 @@ The `.github/workflows/build-linux-packages.yaml` workflow automatically builds 
 
 1. **On release** — Triggered when a new GitHub release is published
 2. **Manual dispatch** — Can be triggered from the Actions tab with a required `tag` input (for example `v3.3.1`) to rebuild that tag and attach packages to that release
+3. **Pull requests** — Builds and smoke-tests packages when packaging files change (does not upload to a GitHub Release)
 
 The workflow:
-- Checks out the release tag (or the `workflow_dispatch` tag)
-- Builds packages for both `amd64` and `arm64` architectures
-- Creates both `.deb` and `.rpm` packages (4 total artifacts)
+- Checks out the release tag, the `workflow_dispatch` tag, or the pull request commit
+- Builds a relocatable CPython prefix with `packaging/build_vendored_env.sh` (amd64 on `ubuntu-latest`, arm64 on `ubuntu-24.04-arm`)
+- Creates both `.deb` and `.rpm` packages per architecture
+- Validates that `bin/python` is not a CI `hostedtoolcache` symlink and that the stdlib is present
+- Smoke-tests the amd64 `.deb` in a `debian:13` container and the x86_64 `.rpm` in Fedora
 - Uploads packages as GitHub Actions artifacts (90-day retention)
-- Attaches the packages and a `SHA256SUMS` file to the corresponding GitHub Release
+- Attaches the packages and a `SHA256SUMS` file to the corresponding GitHub Release (release / workflow_dispatch only, after smoke tests pass)
 
 ### Triggering a Manual Build
 
@@ -157,18 +165,16 @@ After the workflow completes, download packages from the [GitHub release](https:
 
 The same files are also available as Actions artifacts:
 
-- `structkit-VERSION-amd64-deb`
-- `structkit-VERSION-arm64-deb`
-- `structkit-VERSION-amd64-rpm`
-- `structkit-VERSION-arm64-rpm`
+- `structkit-VERSION-amd64` (`.deb` and `.rpm`)
+- `structkit-VERSION-arm64` (`.deb` and `.rpm`)
 
 ## Package Contents
 
 Each package includes:
 
 - `/usr/bin/structkit` — CLI entry point (wrapper script)
-- `/usr/lib/structkit/venv/` — Vendored Python environment with:
-  - Python interpreter
+- `/usr/lib/structkit/venv/` — Relocatable CPython prefix with:
+  - Python interpreter and standard library
   - structkit and all dependencies
   - Site packages (PyYAML, requests, openai, jinja2, etc.)
 - `/usr/share/doc/structkit/README.md` — Project README
@@ -214,8 +220,9 @@ sudo dnf install ca-certificates
 Verify the installation:
 ```bash
 which structkit                    # Should show /usr/bin/structkit
-ls -la /usr/lib/structkit/venv/    # Should show Python environment
-/usr/lib/structkit/venv/bin/structkit --help  # Direct invocation
+ls -la /usr/lib/structkit/venv/bin/python  # Real interpreter or relative symlink
+python3 packaging/validate_vendored_env.py /usr/lib/structkit/venv
+/usr/lib/structkit/venv/bin/python /usr/lib/structkit/venv/bin/structkit --help
 ```
 
 If the shim script fails, you can directly invoke:

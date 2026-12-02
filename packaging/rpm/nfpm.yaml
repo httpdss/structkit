@@ -24,7 +24,7 @@ recommends:
   - git
 
 contents:
-  # Vendored Python environment with all dependencies
+  # Relocatable CPython prefix with structkit and dependencies
   - src: ./dist/venv
     dst: /usr/lib/structkit/venv
 

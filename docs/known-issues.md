@@ -67,6 +67,21 @@ files:
 
 ### Platform-Specific Issues
 
+#### Linux .deb / .rpm packages from 3.3.1
+
+**Issue**: Installing `structkit_3.3.1_amd64.deb` (and the matching `.rpm`) fails at runtime with:
+
+```text
+Error: structkit Python environment not found at /usr/lib/structkit
+Please reinstall structkit.
+```
+
+The 3.3.1 packages shipped a CI virtualenv whose `bin/python` was an absolute symlink to `/opt/hostedtoolcache/Python/...` on the GitHub Actions runner. That path does not exist on Debian, Ubuntu, Fedora, or RHEL, so the wrapper aborted before starting the CLI. The packages also omitted the Python standard library.
+
+**Workaround**: Install from pip (`pip install structkit`), Homebrew, or Docker until a release that vendors a relocatable CPython is available. Do not use the 3.3.1 `.deb` / `.rpm` assets.
+
+**Status**: Fixed in packaging; subsequent releases ship a standalone CPython prefix.
+
 #### Windows Path Handling
 
 **Issue**: Long path names on Windows may exceed the 260-character limit.
